@@ -1,0 +1,26 @@
+# MMT-RCA configuration — wired to the built-in simulator
+# Change inputs.broker / topics to point at a real client data source.
+
+project: default
+
+inputs:
+  - name: simulator
+    adapter: mqtt
+    broker: "mosquitto:1883"
+    topics:
+      - "mmt-rca/simulator/+"   # one topic per device (gw-01, gw-02, gw-03)
+    feature_map:
+      "$.cpu":       "cpu"
+      "$.ram":       "ram"
+      "$.nb_conn":   "nb_conn"
+      "$.ms_delay":  "ms_delay"
+      "$.recv_rate": "recv_rate"
+      "$.pub_rate":  "pub_rate"
+      "$.disk":      "disk"
+    group_by: "$.device_id"     # one observation per gateway per message
+
+monitoring:
+  window_seconds: 30
+  similarity_threshold: 0.75
+  anomaly_threshold: 0.60
+  top_k: 5

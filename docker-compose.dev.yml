@@ -1,0 +1,45 @@
+# Development overrides — mount source code and enable hot reload.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+version: '3.8'
+
+services:
+
+  analysis:
+    build:
+      context: ./analysis
+      dockerfile: Dockerfile
+      target: development
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    volumes:
+      - ./analysis:/app
+      - ./config:/app/config
+    environment:
+      LOG_LEVEL: DEBUG
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    ports:
+      - "8000:8000"
+
+  collector:
+    build:
+      context: ./collector
+      dockerfile: Dockerfile
+      target: development
+    command: python -m watchfiles "python -m app.main" app
+    volumes:
+      - ./collector:/app
+      - ./config:/app/config
+    environment:
+      LOG_LEVEL: DEBUG
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    ports:
+      - "8001:8001"
+
+  db:
+    ports:
+      - "5432:5432"
+
+  redis:
+    ports:
+      - "6379:6379"

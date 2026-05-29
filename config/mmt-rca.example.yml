@@ -1,0 +1,81 @@
+# MMT-RCA collector configuration example
+# Copy this file to mmt-rca.yml and adjust for your deployment.
+#
+#   cp config/mmt-rca.example.yml config/mmt-rca.yml
+#
+# The collector watches CONFIG_PATH at startup and reloads on change.
+
+# ── Project ───────────────────────────────────────────────────────────────────
+# Must match the `name` column of an existing row in the `projects` table.
+# The default project is created automatically by db/init.sql.
+project: my-client-project
+
+# ── Inputs ────────────────────────────────────────────────────────────────────
+# One entry per data source.  Currently supported adapters: mqtt, kafka.
+inputs:
+
+  - name: iot_gateways           # Human-readable identifier for this source
+    adapter: mqtt
+    broker: "mqtt.example.com:1883"
+    # Optional authentication:
+    # username: user
+    # password: secret
+    topics:
+      - "sensors/+/metrics"      # MQTT wildcard topics
+      - "sensors/+/status"
+
+    # feature_map: JSONPath expressions (relative to the message root) that
+    # extract numeric values and assign them canonical attribute names.
+    # Attributes missing from a message are skipped — not treated as zero.
+    feature_map:
+      "$.cpu":                cpu
+      "$.ram":                ram
+      "$.nb_connections":     nb_conn
+      "$.message_delay_ms":   ms_delay
+      "$.disk_usage_pct":     disk_pct
+      "$.temperature_c":      temp_c
+
+    # group_by: JSONPath to a field whose value uniquely identifies the sender.
+    # When set, one observation per unique value is emitted per window.
+    group_by: "$.gateway_id"
+
+    # window_seconds: aggregate all messages from the same source within this
+    # sliding window before writing one row to raw_observations.
+    window_seconds: 30
+
+  - name: app_servers
+    adapter: kafka
+    brokers:
+      - "kafka1.example.com:9092"
+      - "kafka2.example.com:9092"
+    topics:
+      - "app.metrics.prod"
+    group_id: mmt-rca-collector
+    # SASL/SSL example:
+    # security_protocol: SASL_SSL
+    # sasl_mechanism: SCRAM-SHA-256
+    # sasl_username: mmt_rca
+    # sasl_password: secret
+    feature_map:
+      "$.latency_p99_ms":  latency_p99
+      "$.error_rate":      error_rate
+      "$.req_per_sec":     rps
+      "$.cpu_pct":         cpu
+      "$.heap_mb":         heap_mb
+    group_by: "$.host"
+    window_seconds: 60
+
+# ── Monitoring ────────────────────────────────────────────────────────────────
+monitoring:
+  # How many seconds of observations to aggregate before scoring
+  window_seconds: 30
+
+  # Cosine similarity threshold: matches above this are considered "known"
+  similarity_threshold: 0.75
+
+  # Isolation-Forest / SHAP anomaly score threshold (0–1)
+  # Observations scoring above this trigger a kb lookup + RCA
+  anomaly_threshold: 0.6
+
+  # Number of top KB entries to retrieve per anomaly event
+  top_k: 5

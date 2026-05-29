@@ -1,0 +1,7 @@
+paho-mqtt==2.0.0
+httpx==0.27.0
+pyyaml==6.0.1
+jsonpath-ng==1.6.1
+pydantic==2.7.1
+pydantic-settings==2.2.1
+asyncio-mqtt==0.16.2

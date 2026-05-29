@@ -1,0 +1,187 @@
+version: '3.8'
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # Database: PostgreSQL 16 + TimescaleDB + pgvector
+  # ---------------------------------------------------------------------------
+  db:
+    image: timescale/timescaledb-ha:pg16
+    environment:
+      POSTGRES_DB: mmt_rca
+      POSTGRES_USER: mmt_rca
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-mmt_rca_dev}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mmt_rca -d mmt_rca"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Ollama: LLM inference
+  # Default: use native Ollama on the host (set OLLAMA_URL in .env).
+  # To run Ollama in Docker instead: docker compose --profile docker-llm up
+  # To run with NVIDIA GPU:          docker compose --profile gpu up
+  # ---------------------------------------------------------------------------
+  ollama:
+    image: ollama/ollama:latest
+    profiles:
+      - docker-llm
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+
+  ollama-gpu:
+    image: ollama/ollama:latest
+    profiles:
+      - gpu
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  ollama-init:
+    image: curlimages/curl:latest
+    profiles:
+      - docker-llm
+      - gpu
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "Waiting for Ollama to be ready..."
+        until curl -sf http://ollama:11434/api/tags > /dev/null 2>&1; do
+          sleep 3
+        done
+        echo "Pulling model ${OLLAMA_MODEL:-llama3.2:latest}..."
+        curl -X POST http://ollama:11434/api/pull \
+          -H "Content-Type: application/json" \
+          -d "{\"name\":\"${OLLAMA_MODEL:-llama3.2:latest}\"}" \
+          --max-time 3600
+        echo "Model pull complete."
+    environment:
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:latest}
+    depends_on:
+      - ollama
+    restart: on-failure
+
+  # ---------------------------------------------------------------------------
+  # Redis: pub/sub + cache
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Analysis: FastAPI service — anomaly detection + RCA + LLM synthesis
+  # ---------------------------------------------------------------------------
+  analysis:
+    build:
+      context: ./analysis
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://mmt_rca:${DB_PASSWORD:-mmt_rca_dev}@db:5432/mmt_rca
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1}
+      REDIS_URL: redis://redis:6379/0
+      LOG_LEVEL: INFO
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./config:/app/config:ro
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Collector: MQTT/Kafka adapter — reads config, writes observations to DB
+  # ---------------------------------------------------------------------------
+  collector:
+    build:
+      context: ./collector
+      dockerfile: Dockerfile
+    environment:
+      DATABASE_URL: postgresql+asyncpg://mmt_rca:${DB_PASSWORD:-mmt_rca_dev}@db:5432/mmt_rca
+      ANALYSIS_URL: http://analysis:8000
+      CONFIG_PATH: /app/config/mmt-rca.yml
+      LOG_LEVEL: INFO
+    depends_on:
+      analysis:
+        condition: service_started
+      mosquitto:
+        condition: service_started
+    volumes:
+      - ./config:/app/config:ro
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Mosquitto: lightweight MQTT broker for local testing
+  # ---------------------------------------------------------------------------
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_sub -t '$$SYS/#' -C 1 -i healthcheck -W 3"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Simulator: synthetic data generator + scenario control panel
+  # ---------------------------------------------------------------------------
+  simulator:
+    build:
+      context: ./simulator
+      dockerfile: Dockerfile
+    ports:
+      - "8001:8001"
+    environment:
+      MQTT_BROKER: mosquitto
+      MQTT_PORT: "1883"
+      MQTT_TOPIC_PREFIX: mmt-rca/simulator
+      PUBLISH_INTERVAL: "${PUBLISH_INTERVAL:-5}"
+      NUM_DEVICES: "${NUM_DEVICES:-3}"
+      SCENARIO: "${SCENARIO:-normal}"
+      ANALYSIS_URL: http://analysis:8000
+    depends_on:
+      mosquitto:
+        condition: service_started
+      analysis:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  db_data:
+  ollama_data:
+  redis_data:
